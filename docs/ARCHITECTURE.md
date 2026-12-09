@@ -18,7 +18,7 @@ HSV 색 마스크 → 블러 → Canny → ROI → HoughLinesP → 기울기로 
 한쪽만 보이면 학습된 차선 폭으로 중심을 추정하고, 좌우는 직전 위치로 구분합니다. 빨강처럼 색상(H)이 0을 넘나드는 범위도 지원합니다.
 
 ## AI 주행 (`autopilot/cnn_pilot.py`)
-NVIDIA PilotNet(DAVE-2) 구조의 사전 학습 모델을 자체 트랙 데이터로 파인튜닝합니다.
+NVIDIA PilotNet(DAVE-2) 구조의 사전 학습 모델을 자체 트랙 데이터로 파인튜닝합니다. 학습과 추론 모두 PyTorch(`autopilot/cnn_model.py`)이고 모델 파일은 `.pt`입니다.
 - 입력: 화면 아래 절반 → YUV → 블러 → 200×66. 출력: 조향 각도 하나(90° = 직진)
 - 파인튜닝: 합성곱층은 고정하고 뒤쪽 층만 학습. 정답 조향은 OpenCV가 붙임 (`--labels human`으로 사람 조향 선택 가능)
 - 주행 중 OpenCV가 차선을 감시하고, AI가 크게 덜 꺾을 때 보정

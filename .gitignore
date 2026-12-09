@@ -1,5 +1,7 @@
 __pycache__/
 data/
 *.tflite
+models/*.pt
+!models/lane_kit.pt
 venv/
 videos/

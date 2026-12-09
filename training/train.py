@@ -1,10 +1,10 @@
-"""AI 주행 모델 학습 (결과는 매번 새 파일 models/…_날짜_시간.tflite).
+"""AI 주행 모델 학습 (PyTorch. 결과는 매번 새 파일 models/…_날짜_시간.pt).
 
     python training/train.py                       # 키트 모델 추가 학습 (추천, 정답 = OpenCV 조향)
     python training/train.py --labels human        # 키트 모델을 사람 조향으로 추가 학습
     python training/train.py --from-scratch        # 새 모델 학습 (정답 = 녹화된 조향·속도, 데이터 많이 필요)
     python training/train.py --test 20261125_104045   # 이 녹화는 학습에 쓰지 않고 시험용으로만
-    python training/train.py --convert-only        # 학습 없이 키트 모델을 TFLite 로 변환만
+    python training/train.py --convert-only        # 학습 없이 키트 Keras 모델(.h5)을 .pt 로 변환만
 
 녹화마다 마지막 15% 를 검증에 쓴다. 조향 정답으로 AI 자신의 조향(mode=cnn)은 쓰지 않는다.
 """
@@ -13,16 +13,18 @@ from pathlib import Path as _Path
 ROOT = _Path(__file__).resolve().parents[1]
 _sys.path.insert(0, str(ROOT))   # 프로젝트 루트
 import argparse
+import copy
 import csv
+import random
 import time
 
 import cv2
-import keras
 import numpy as np
-import tensorflow as tf
-from keras import layers
+import torch
+from torch.nn import functional as F
 
-from autopilot.cnn_pilot import INPUT_H, INPUT_W, CnnPilot, preprocess, preprocess_kit
+from autopilot.cnn_model import PilotNet, load_model, save_model
+from autopilot.cnn_pilot import CnnPilot, preprocess, preprocess_kit
 from autopilot.lane_detect import LaneDetector
 from config import load_config
 
@@ -85,37 +87,51 @@ def arrays(rows, kit, max_deg):
 
 
 # ---------------- 모델 ----------------
-def build_model():
-    """PilotNet 구조를 160x120 입력에 맞춘 것. 입력은 0~255 값 그대로."""
-    return keras.Sequential([
-        keras.Input((INPUT_H, INPUT_W, 3)),
-        layers.Rescaling(1 / 127.5, offset=-1.0),
-        layers.Conv2D(24, 5, strides=2, activation="relu"),
-        layers.Conv2D(36, 5, strides=2, activation="relu"),
-        layers.Conv2D(48, 5, strides=2, activation="relu"),
-        layers.Conv2D(64, 3, activation="relu"),
-        layers.Conv2D(64, 3, activation="relu"),
-        layers.Flatten(),
-        layers.Dropout(0.2),
-        layers.Dense(100, activation="relu"),
-        layers.Dense(50, activation="relu"),
-        layers.Dense(10, activation="relu"),
-        layers.Dense(2, activation="tanh"),               # [steer, throttle]
-    ], name="pilotnet")
+def load_base(path):
+    """추가 학습의 시작 모델. .pt 또는 키트 Keras 모델(.h5)."""
+    if str(path).endswith(".h5"):
+        from training.keras_convert import load_keras_kit
+        return load_keras_kit(path)
+    return load_model(path)
 
 
-def save_tflite(model, out, x_rep=None):
-    """x_rep 을 주면 int8 양자화, 없으면 float32."""
-    conv = tf.lite.TFLiteConverter.from_keras_model(model)
-    if x_rep is not None:
-        conv.optimizations = [tf.lite.Optimize.DEFAULT]
-        conv.representative_dataset = lambda: ([x[None].astype(np.float32)] for x in x_rep)
-        conv.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-        conv.inference_input_type = conv.inference_output_type = tf.int8
-    out = _Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(conv.convert())
-    print("저장:", out)
+def evaluate(model, x, y, batch_size=256):
+    model.eval()
+    total = 0.0
+    with torch.inference_mode():
+        for i in range(0, len(x), batch_size):
+            xb, yb = torch.from_numpy(x[i:i + batch_size]), torch.from_numpy(y[i:i + batch_size])
+            total += F.mse_loss(model(xb), yb, reduction="sum").item() / y.shape[1]
+    return total / len(x)
+
+
+def fit(model, xt, yt, xv, yv, lr, epochs, batch_size=32, patience=5):
+    """MSE 학습. 검증 손실이 patience 에포크 동안 좋아지지 않으면 멈추고 가장 좋았던 가중치로 되돌린다."""
+    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=lr)
+    best, best_state, wait = float("inf"), None, 0
+    for ep in range(1, epochs + 1):
+        t0, total = time.time(), 0.0
+        model.train()
+        order = torch.randperm(len(xt)).numpy()
+        for i in range(0, len(order), batch_size):
+            idx = order[i:i + batch_size]
+            xb, yb = torch.from_numpy(xt[idx]), torch.from_numpy(yt[idx])
+            loss = F.mse_loss(model(xb), yb)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            total += loss.item() * len(idx)
+        val = evaluate(model, xv, yv)
+        print(f"Epoch {ep}/{epochs} - {time.time() - t0:.0f}s - loss: {total / len(order):.4f} - val_loss: {val:.4f}")
+        if val < best:
+            best, best_state, wait = val, copy.deepcopy(model.state_dict()), 0
+        else:
+            wait += 1
+            if wait >= patience:
+                print(f"조기 종료 (가장 좋은 val_loss {best:.4f})")
+                break
+    model.load_state_dict(best_state)
+    return model.eval()
 
 
 def steer_error(path, rows, cfg):
@@ -133,20 +149,26 @@ def main():
     ap.add_argument("--labels", choices=("opencv", "human"), help="정답 조향 (기본: 추가 학습 opencv, 새 모델 human)")
     ap.add_argument("--test", nargs="*", default=[], metavar="녹화이름", help="시험용으로만 쓸 녹화 폴더 이름")
     ap.add_argument("--data", default=str(ROOT / "data"))
-    ap.add_argument("--base", default=str(ROOT / "models/lane_kit.h5"), help="추가 학습의 시작 모델(.h5)")
+    ap.add_argument("--base", default=str(ROOT / "models/lane_kit.pt"), help="추가 학습의 시작 모델(.pt, 키트 .h5 도 가능)")
     ap.add_argument("--out", help="결과 파일 (기본: models/ 아래 날짜별)")
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--min-images", type=int, default=300)
     ap.add_argument("--convert-only", action="store_true")
     args = ap.parse_args()
-    keras.utils.set_random_seed(0)
+    random.seed(0)
+    np.random.seed(0)
+    torch.manual_seed(0)
     cfg, kit = load_config(), not args.from_scratch
 
     if args.convert_only:
         if args.from_scratch:
             ap.error("--convert-only 는 키트 모델용")
-        return save_tflite(keras.models.load_model(args.base, compile=False),
-                           args.out or ROOT / "models/lane_kit.tflite")
+        from training.keras_convert import load_keras_kit
+        src = args.base if args.base.endswith(".h5") else ROOT / "models/lane_kit.h5"
+        out = _Path(args.out or ROOT / "models/lane_kit.pt")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        save_model(load_keras_kit(src), out)
+        return print("저장:", out)
 
     labels = args.labels or ("opencv" if kit else "human")
     print(f"{'키트 모델 추가 학습' if kit else '새 모델 학습'} | 정답: {labels}")
@@ -158,18 +180,18 @@ def main():
     print(f"학습 {len(tr)}장, 검증 {len(va)}장, 시험 {len(te)}장 (좌우반전으로 2배)")
 
     if kit:
-        model = keras.models.load_model(args.base, compile=False)
-        for layer in model.layers:
-            layer.trainable = not layer.name.startswith("conv")
+        model = load_base(args.base)
+        if model.arch != "kit":
+            raise SystemExit(f"추가 학습은 키트 모델에서만 시작합니다: {args.base}")
+        model.conv.requires_grad_(False)                   # 합성곱층은 고정, 뒤쪽 층만 학습
     else:
-        model = build_model()
-    model.compile(keras.optimizers.Adam(1e-4 if kit else 1e-3), loss="mse")
-    model.fit(xt, yt, validation_data=(xv, yv), batch_size=32, epochs=args.epochs or (30 if kit else 40), verbose=2,
-              callbacks=[keras.callbacks.EarlyStopping("val_loss", patience=5, restore_best_weights=True)])
+        model = PilotNet("pilotnet")
+    fit(model, xt, yt, xv, yv, 1e-4 if kit else 1e-3, args.epochs or (30 if kit else 40))
 
-    out = _Path(args.out) if args.out else ROOT / f"models/{'lane' if kit else 'scratch'}_{time.strftime('%Y%m%d_%H%M%S')}.tflite"
-    rep = None if kit else xt[np.random.default_rng(0).choice(len(xt), min(300, len(xt)), replace=False)]
-    save_tflite(model, out, rep)
+    out = _Path(args.out) if args.out else ROOT / f"models/{'lane' if kit else 'scratch'}_{time.strftime('%Y%m%d_%H%M%S')}.pt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_model(model, out)
+    print("저장:", out)
 
     rows, kind = (te, "시험용 녹화") if te else (va, "검증 구간")
     current = _Path(cfg["cnn"]["model"])

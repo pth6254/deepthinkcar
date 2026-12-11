@@ -402,7 +402,7 @@ def main():
     ap.add_argument("--show", action="store_true", help="미리보기 창 (q: 종료)")
     ap.add_argument("--save-video", help="미리보기 화면을 동영상으로 저장")
     ap.add_argument("--config", default=None)
-    ap.add_argument("--model", help="cnn 모드 TFLite 모델 경로 (기본: config 의 cnn.model)")
+    ap.add_argument("--model", help="cnn 모드 PyTorch 모델(.pt) 경로 (기본: config 의 cnn.model)")
     ap.add_argument("--quiet", action="store_true", help="FPS 로그를 1초에 한 번만")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()

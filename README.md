@@ -51,11 +51,12 @@ pip install -r requirements.txt
 I2C는 `sudo raspi-config` → Interface Options에서 켭니다.
 
 ### AI 모델 준비
-학습된 `.tflite` 파일은 저장소에 없습니다. 기본 모델을 한 번 변환하세요.
+AI 학습과 추론은 PyTorch로 합니다. 라즈베리파이는 64비트 OS여야 `pip install torch`가 됩니다.
+기본 모델 `models/lane_kit.pt`가 저장소에 들어 있고 `config.yaml`의 `cnn.model`이 이 파일을 가리킵니다. OpenCV 모드는 모델 없이 동작합니다.
+`lane_kit.pt`는 원본 Keras 모델 `models/lane_kit.h5`를 TensorFlow 없이 변환한 것입니다. 다시 만들려면:
 ```bash
-python training/train.py --convert-only       # models/lane_kit.h5 → models/lane_kit.tflite
+python training/keras_convert.py              # models/lane_kit.h5 → models/lane_kit.pt
 ```
-그리고 `config.yaml`의 `cnn.model`을 `models/lane_kit.tflite`로 바꿉니다. OpenCV 모드는 모델 없이 동작합니다.
 
 ## 하드웨어 없이 먼저 해 보기
 ```bash
@@ -87,7 +88,7 @@ SSH 키보드나 게임패드는 `--input keyboard`, `--input gamepad`로 씁니
 python training/train.py --test 녹화폴더이름   # 이 녹화는 시험용으로만 사용
 python training/make_video.py                  # 최신 녹화를 동영상으로
 ```
-결과는 `models/lane_날짜_시간.tflite`로 저장되고 현재 모델과 비교합니다. 좋아졌으면 `cnn.model`을 바꾼 뒤 실제 주행으로 확인하세요. 차선을 벗어난 녹화는 학습 전에 빼는 것이 좋습니다.
+결과는 `models/lane_날짜_시간.pt`로 저장되고 현재 모델과 비교합니다. 좋아졌으면 `cnn.model`을 바꾼 뒤 실제 주행으로 확인하세요. 차선을 벗어난 녹화는 학습 전에 빼는 것이 좋습니다.
 
 ## 안전
 - 비상정지: 즉시 모터 정지, 조향 중립
@@ -109,7 +110,7 @@ web/                   웹 대시보드
 training/              녹화, 학습, 동영상 변환
 sim/                   트랙 시뮬레이터
 tests/                 안전 동작 테스트
-models/                기본 모델 (lane_kit.h5)
+models/                기본 모델 (lane_kit.pt, 원본 Keras lane_kit.h5)
 docs/                  구조 설명, 개발 기록
 ```
 

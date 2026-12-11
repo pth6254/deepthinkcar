@@ -126,7 +126,7 @@ recorder:
   min_free_mb: 1000        # 저장 공간이 이보다 적으면 녹화하지 않음
 
 cnn:
-  model: models/lane_20261125_141849.tflite   # ±45° 재학습 모델. 이전: models/lane_20261125_113821.tflite / 키트: models/lane_kit.tflite
+  model: models/lane_kit.pt     # PyTorch 모델(.pt). 추가 학습한 모델은 models/lane_날짜_시간.pt (예전 .tflite 는 쓸 수 없음)
   assist_error: 0.8        # 급커브 보정: 차선 오차가 이 이상인데 AI 가 덜 꺾으면 OpenCV 만큼 꺾음 (0: 끔)
   throttle_max: 0.3        # 추론 스로틀 상한
   num_threads: 2

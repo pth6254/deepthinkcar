@@ -9,6 +9,7 @@ _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # 프로젝트 
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -224,12 +225,36 @@ def test_exception_stops_motor(monkeypatch=None):
     assert (a.servo_us, a.esc_us) == (a.deg_to_us(a.a["servo_center_deg"]), a.a["esc_neutral_us"])
 
 
-def _run_and_signal(sig):
+def _run_and_signal(sig, start_timeout=60):
+    """main.py 가 실제로 주행 명령을 내기 시작하면 신호를 보낸다.
+
+    고정 대기 시간을 쓰지 않는다: 라즈베리파이에서는 torch import 만 4초 넘게 걸려
+    시작 시간이 환경마다 크게 다르다.
+    """
     p = subprocess.Popen([sys.executable, str(_Path(__file__).resolve().parents[1] / "main.py"), "--mock", "--mode", "opencv", "-v"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(4)
-    p.send_signal(sig)
-    out, _ = p.communicate(timeout=10)
+    lines = []
+    driving = threading.Event()
+
+    def reader():
+        for line in p.stdout:
+            lines.append(line)
+            if "[mock] servo" in line and "L=+0.00 R=+0.00" not in line:
+                driving.set()
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        assert driving.wait(start_timeout), f"{start_timeout}초 안에 주행을 시작하지 않음"
+        time.sleep(0.5)                              # 주행 중인 상태에서 신호
+        p.send_signal(sig)
+        p.wait(timeout=10)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    t.join(timeout=5)
+    out = "".join(lines)
     cmds = [l for l in out.splitlines() if "[mock] servo" in l]
     assert any("L=+0.00 R=+0.00" not in l for l in cmds[:-1]), "주행 중이었어야 함"
     assert "servo(ch0)=1500us  motor L=+0.00 R=+0.00" in cmds[-1], cmds[-1]
